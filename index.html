@@ -189,9 +189,13 @@ function fieldMsg(err){
   const m=$('fmsg');$('fstd').hidden=!custom;m.hidden=!err&&!custom;
   m.textContent=err||(custom?'差し替えたフィールドを使用中：'+Math.round(FW)+' × '+Math.round(FH)+' mm。実寸が違うときは，設定の「フィールドの横幅」を直してください。'+(PPM<1?'画像が粗いため，色や反射光の値が不正確になることがあります（横'+Math.ceil(FW*2)+'ピクセル以上を推奨）。':''):'');
 }
+const FKEYS=['fieldW','startX','startY','startA'];            // フィールドごとに変わる設定
+function stashStd(){try{localStorage.setItem('uhsim-std',JSON.stringify(Object.fromEntries(FKEYS.map(k=>[k,S[k]]))))}catch(e){}}
+function restoreStd(){let v={};try{v=JSON.parse(localStorage.getItem('uhsim-std'))||{};localStorage.removeItem('uhsim-std')}catch(e){}
+  for(const k of FKEYS)S[k]=Number.isFinite(v[k])?v[k]:DEF[k];pose=null;saveCfg();cfgVals()}
 async function openField(f){
   if(/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)){fieldMsg('PDFは直接読み込めません。PNGなどの画像に変換してから開いてください。');return}
-  try{await setField(f);custom=true;reset();fieldMsg();try{await idb('readwrite',o=>o.put(new Blob([f],{type:f.type}),'img'))}catch(e){fieldMsg($('fmsg').textContent+' 画像をブラウザに保存できなかったため，次に開くと標準に戻ります。')}}
+  try{await setField(f);if(!custom)stashStd();custom=true;reset();fieldMsg();try{await idb('readwrite',o=>o.put(new Blob([f],{type:f.type}),'img'))}catch(e){fieldMsg($('fmsg').textContent+' 画像をブラウザに保存できなかったため，次に開くと標準に戻ります。')}}
   catch(e){fieldMsg(f.name+' を開けませんでした：'+e.message)}
 }
 function classify(r,g,b){
@@ -251,7 +255,8 @@ function stepMotors(){
   const k=mmPerDeg(),dl=-d[HW.left]*k*(1+S.bias/200),dr=d[HW.right]*k*(1-S.bias/200),da=(dl-dr)/S.track,f=(dl+dr)/2;
   if(!f&&!da)return;
   const nx=R.x+f*Math.sin(R.a+da/2),ny=R.y-f*Math.cos(R.a+da/2),na=R.a+da;
-  if($('obst').checked&&OBS.some(o=>Math.hypot(R.x-o.x,R.y-o.y)<o.w+o.h+S.track+S.sfwd+100&&touching(o,nx,ny,na)&&!touching(o,R.x,R.y,R.a))){if(!R.bumped){R.bumped=true;log('障害物にぶつかりました')}return}
+  if($('obst').checked&&OBS.some(o=>Math.hypot(R.x-o.x,R.y-o.y)<o.w+o.h+S.track+S.sfwd+100&&touching(o,nx,ny,na)&&!touching(o,R.x,R.y,R.a))){if(!R.bumped){R.bumped=true;log('障害物にぶつかりました')}R.hitAt=[R.x,R.y];return}
+  if(R.bumped&&R.hitAt&&Math.hypot(nx-R.hitAt[0],ny-R.hitAt[1])>20)R.bumped=false;   // 離れたら，次の衝突も記録する
   R.x=nx;R.y=ny;R.a=na;R.odo+=Math.abs(f);
 }
 const front=()=>Math.max(S.sfwd+12,S.dfwd);              // 車軸から車体前端まで
@@ -316,6 +321,8 @@ function* moveBy(kl,kr,val,unit,pct){
 }
 function* wait(s){const e=R.t+Math.max(0,s);do yield;while(R.t<e-1e-9)}
 /* ===== ブロック解釈 ===== */
+const STUB={flippersensors_orientation:'ハブの向き',flippersensors_isorientation:'ハブの向き',flippersensors_isTilted:'ハブの傾き',flippersensors_ismotion:'ハブの動き',flippersensors_buttonIsPressed:'ハブのボタン',
+  flippermoremove_movementSetStopMethod:'移動の止め方',flippermoremotor_motorSetStopMethod:'モーターの止め方',flippermoremotor_motorSetStallDetection:'ストール検出',flippersound_playSound:'録音した音の再生',flippersound_playSoundUntilDone:'録音した音の再生'};
 let P=null;                                              // 読み込んだプログラム
 const half=v=>typeof v==='string'?v.normalize('NFKC'):v;    // 全角数字を半角に
 const num=v=>{const n=Number(half(v));return Number.isFinite(n)?n:0};
@@ -355,7 +362,7 @@ const REP={
   operator_join:(b,c)=>String(inp(b,'STRING1',c))+inp(b,'STRING2',c),operator_letter_of:(b,c)=>String(inp(b,'STRING',c))[N(b,'LETTER',c)-1]||'',operator_length:(b,c)=>String(inp(b,'STRING',c)).length,operator_contains:(b,c)=>String(inp(b,'STRING1',c)).toLowerCase().includes(String(inp(b,'STRING2',c)).toLowerCase()),
   operator_mod:(b,c)=>{const n=N(b,'NUM2',c);return((N(b,'NUM1',c)%n)+n)%n},operator_round:(b,c)=>Math.round(N(b,'NUM',c)),
   operator_mathop:(b,c)=>{const n=N(b,'NUM',c),r=Math.PI/180;return({abs:Math.abs(n),floor:Math.floor(n),ceiling:Math.ceil(n),sqrt:Math.sqrt(n),sin:Math.sin(n*r),cos:Math.cos(n*r),tan:Math.tan(n*r),asin:Math.asin(n)/r,acos:Math.acos(n)/r,atan:Math.atan(n)/r,ln:Math.log(n),log:Math.log10(n),'e ^':Math.exp(n),'10 ^':10**n})[field(b,'OPERATOR')]??0},
-  data_itemoflist:(b,c)=>(R.lists[b.fields.LIST[1]]||[])[N(b,'INDEX',c)-1]??'',data_lengthoflist:b=>(R.lists[b.fields.LIST[1]]||[]).length,data_listcontainsitem:(b,c)=>(R.lists[b.fields.LIST[1]]||[]).some(v=>cmp(v,inp(b,'ITEM',c))===0),data_itemnumoflist:(b,c)=>(R.lists[b.fields.LIST[1]]||[]).findIndex(v=>cmp(v,inp(b,'ITEM',c))===0)+1,
+  data_itemoflist:(b,c)=>{const l=list(b);return l[index(b,c,l.length)-1]??''},data_lengthoflist:b=>(R.lists[b.fields.LIST[1]]||[]).length,data_listcontainsitem:(b,c)=>(R.lists[b.fields.LIST[1]]||[]).some(v=>cmp(v,inp(b,'ITEM',c))===0),data_itemnumoflist:(b,c)=>(R.lists[b.fields.LIST[1]]||[]).findIndex(v=>cmp(v,inp(b,'ITEM',c))===0)+1,
   flippersensors_isColor:(b,c)=>colorAt(b,c).color===N(b,'VALUE',c,-9),flippersensors_color:(b,c)=>colorAt(b,c).color,flippersensors_reflectivity:(b,c)=>colorAt(b,c).refl,
   flippermoresensors_rawColor:(b,c)=>{                  // 赤・緑・青の生の値（0〜1024）。紙の色と黒・白の反射光から推定
     const q=colorAt(b,c),i=rawCh(inp(b,rawKey(b),c));if(q.off||i<0)return 0;
@@ -370,11 +377,12 @@ const REP={
 };
 const dual=(b,c)=>[N(b,['LEFT','LEFT_SPEED'],c),N(b,['RIGHT','RIGHT_SPEED'],c)];
 const list=b=>R.lists[b.fields.LIST[1]]??=[];
+const index=(b,c,n)=>{const v=String(inp(b,'INDEX',c)).toLowerCase();if(v==='last')return n;if(v==='random'||v==='any')return n?1+Math.floor(Math.random()*n):0;const i=Math.floor(num(v));return i>=1&&i<=n?i:0}; // 範囲外は0
 const nop=()=>{};
 /* 値を返さない関数，または時間のかかるブロックはジェネレータ */
 const CMD={
   data_setvariableto:(b,c)=>{R.vars[b.fields.VARIABLE[1]]=inp(b,'VALUE',c)},data_changevariableby:(b,c)=>{const k=b.fields.VARIABLE[1];R.vars[k]=num(R.vars[k])+N(b,'VALUE',c)},
-  data_addtolist:(b,c)=>{list(b).push(inp(b,'ITEM',c))},data_deleteoflist:(b,c)=>{const i=inp(b,'INDEX',c),l=list(b);i==='all'?l.length=0:l.splice(num(i)-1,1)},data_deletealloflist:b=>{list(b).length=0},data_insertatlist:(b,c)=>{list(b).splice(N(b,'INDEX',c)-1,0,inp(b,'ITEM',c))},data_replaceitemoflist:(b,c)=>{list(b)[N(b,'INDEX',c)-1]=inp(b,'ITEM',c)},
+  data_addtolist:(b,c)=>{list(b).push(inp(b,'ITEM',c))},data_deleteoflist:(b,c)=>{const i=inp(b,'INDEX',c),l=list(b);if(i==='all')l.length=0;else{const k=index(b,c,l.length);if(k)l.splice(k-1,1)}},data_deletealloflist:b=>{list(b).length=0},data_insertatlist:(b,c)=>{const l=list(b),k=index(b,c,l.length+1);if(k)l.splice(k-1,0,inp(b,'ITEM',c))},data_replaceitemoflist:(b,c)=>{const l=list(b),k=index(b,c,l.length);if(k)l[k-1]=inp(b,'ITEM',c)},
   control_wait:(b,c)=>wait(N(b,'DURATION',c)),
   *control_wait_until(b,c){while(!bool(inp(b,'CONDITION',c,false)))yield},
   *control_repeat(b,c){let n=Math.round(N(b,'TIMES',c));while(n-->0){yield* sub(b,'SUBSTACK',c);yield}},
@@ -438,7 +446,7 @@ const RET={},END={};
 function* stopOpt(o,c){if(/all|program/.test(o)){endProgram('プログラムが終了しました');throw END}if(/other/.test(o)){for(const t of R.threads)if(t!==c.th)t.done=true;return}throw RET}
 function* together(gs){let a=gs.map(g=>[g,false]);for(;;){for(const x of a)if(!x[1])x[1]=x[0].next().done;if(a.every(x=>x[1]))return;yield}}
 function* turnFor(ps,v,u,sp){
-  if(u==='seconds'){for(const p of ps)runSpeed(p,sp(p));yield* wait(v);for(const p of ps)stopMotor(p);return}
+  if(u==='seconds'){for(const p of ps)runSpeed(p,sp(p));const k=ps.map(p=>R.m[p].tok);yield* wait(v);ps.forEach((p,i)=>{if(R.m[p].tok===k[i])stopMotor(p)});return} // 途中で別の指令が出ていれば止めない
   yield* together(ps.map(p=>runAngle([p],u==='rotations'?v*360:v,sp(p))));
 }
 const sub=(b,n,c)=>seq(b.inputs[n]?.[1],c);
@@ -454,7 +462,7 @@ function spawn(hat){
   R.threads.push(th);return th;
 }
 const hats=op=>P.tops.filter(b=>b.opcode===op);
-function broadcast(n){log('メッセージ「'+n+'」を送信');return hats('event_whenbroadcastreceived').filter(b=>field(b,'BROADCAST_OPTION')===n).map(spawn)}
+function broadcast(n){log('メッセージ「'+n+'」を送信');return hats('event_whenbroadcastreceived').filter(b=>String(field(b,'BROADCAST_OPTION'))===String(n)).map(spawn)}
 const EVENT={
   flipperevents_whenPressed:(b,c)=>pressed(ports(b,c)[0],String(inp(b,'OPTION',c,'pressed'))),
   flipperevents_whenColor:(b,c)=>colorAt(b,c).color===N(b,['OPTION','VALUE'],c,-9),flipperevents_whenDistance:distOk,
@@ -463,7 +471,7 @@ const EVENT={
 function endProgram(s){R.ended=true;R.threads=[];for(const p of PORTS)stopMotor(p);R.mvTok++;hush();log(s)}
 function tick(){
   if(!R.ended){
-    if(R.autoAt!=null){if(R.t>=R.autoAt&&!R.autoOn){R.autoOn=true;for(const p of P.force)R.force[p]=1;log('フォースセンサを押した（自動）')}
+    if(R.autoAt!=null){if(R.t>=R.autoAt&&!R.autoOn){R.autoOn=true;for(const p of P.force)R.force[p]=2;log('フォースセンサを押した（自動）')}
       if(R.autoOn&&R.t>=R.autoAt+.2){for(const p of P.force)R.force[p]=0;R.autoAt=null}}
     for(const p in R.relAt)if(R.relAt[p]!=null&&R.t>=R.relAt[p]){R.force[p]=0;R.relAt[p]=null}
     if(R.t>=R.nextSense-1e-9){sense();R.nextSense+=.01}
@@ -556,6 +564,8 @@ function compile(j){
   for(const q of new Set(pr))if(q!==HW.left+HW.right)p.warn.push('移動に使うモーターが'+q+'になっています。配線では車輪が'+HW.left+'（左），'+HW.right+'（右）なので，正しく走りません。');
   if(mv&&!pr.length&&HW.left+HW.right!=='AB')p.warn.push('移動に使うモーターを設定するブロックがありません。初期設定のA，Bで動くため，車輪（'+HW.left+'，'+HW.right+'）が正しく回りません。');
 if(!usesDist)p.warn.push('このプログラムは距離センサの値を使っていないので，障害物があっても反応しません。');
+  const stub=new Set(all.map(b=>STUB[b.opcode]||(b.opcode==='flippersensors_orientationAxis'&&!/yaw/i.test(show(b,'AXIS'))?'ピッチ角・ロール角':'')).filter(Boolean));
+  if(stub.size)p.warn.push('再現していない機能が使われています。値は固定で，動作には反映されません：'+[...stub].join('，'));
   if(p.bad.size)p.warn.push('未対応のブロックがあります。実行時は飛ばします：'+[...p.bad.keys()].join('，'));
   if(!dyn)for(const r of recv)if(!sent.has(r))p.warn.push('メッセージ「'+r+'」を受け取るスタックがありますが，送るブロックがありません。このスタックは実行されません。');
   for(const s of sent)if(!recv.has(s))p.warn.push('メッセージ「'+s+'」は送られますが，受け取るスタックがありません。');
@@ -572,7 +582,8 @@ function reset(){
 }
 function start(){
   reset();try{ac??=new AudioContext();ac.resume()}catch(e){}
-  running=true;log('スタート');for(const b of hats('flipperevents_whenProgramStarts'))spawn(b);
+  running=true;log('スタート');for(const b of hats('flipperevents_whenPressed'))R.evPrev[b.id]=EVENT[b.opcode](b,{args:{}});   // 開始時の状態は「変化」とみなさない
+  for(const b of hats('flipperevents_whenProgramStarts'))spawn(b);
   if($('auto').checked&&P.force.length)R.autoAt=.5;buttons();
 }
 function buttons(){obUI();portUI();$('pause').disabled=!running;$('pause').textContent=paused?'再開':'一時停止';$('run').textContent=running?'最初から':'スタート';$('run').disabled=!P}
@@ -591,7 +602,7 @@ async function load(buf,name){
 function setupInputs(){
   const f=$('force');f.textContent='';
   for(const p of P.force){const b=document.createElement('button');b.textContent='フォースセンサ '+p+' を押す';
-    const on=()=>{if(running&&!paused){R.force[p]=1;R.relAt[p]=null;R.holdTo=R.t+.05;R.autoAt=null;log('フォースセンサ'+p+'を押した')}},off=()=>{if(R.force[p])R.relAt[p]=Math.max(R.t,R.holdTo||0)};
+    const on=()=>{if(running&&!paused){R.force[p]=2;R.relAt[p]=null;R.holdTo=R.t+.05;R.autoAt=null;log('フォースセンサ'+p+'を押した')}},off=()=>{if(R.force[p])R.relAt[p]=Math.max(R.t,R.holdTo||0)};
     b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);on()};b.onpointerup=b.onpointercancel=off;b.onkeydown=e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat)on()};b.onkeyup=b.onblur=off;f.append(b)}
   if(!P.force.length)f.innerHTML='<span class="cap">フォースセンサは使われていません</span>';
   $('auto').parentNode.style.display=P.force.length?'':'none';
@@ -667,7 +678,7 @@ cv.onpointerdown=e=>{const[x,y]=mm(e),k=front()+34,hx=R.x+Math.sin(R.a)*k,hy=R.y
   if(!drag&&Math.hypot(x-hx,y-hy)<20)drag=['a'];
   if(!drag&&use){i=OBS.findLastIndex(o=>{const[u,v]=local(o,x,y);return Math.abs(u)<o.w/2+5&&Math.abs(v)<o.h/2+5});if(i>=0)drag=['o',OBS[i],x-OBS[i].x,y-OBS[i].y]}
   if(!drag&&Math.hypot(x-R.x,y-R.y)<75)drag=['p',x-R.x,y-R.y];
-  if(!running&&(!drag||drag[0]!=='s'))sel=i;obUI();if(!drag)return;if(R.t&&!running)reset();cv.setPointerCapture(e.pointerId)};
+  if(!running&&(!drag||drag[0]!=='s'))sel=i;obUI();if(!drag)return;if(R.t&&!running){if(drag[0]==='a'||drag[0]==='p')pose={x:R.x,y:R.y,a:R.a*180/Math.PI};reset()}cv.setPointerCapture(e.pointerId)};
 cv.onpointermove=e=>{if(!drag)return;const[x,y]=mm(e),o=drag[1];
   if(drag[0]==='o'){o.x=Math.round(x-drag[2]);o.y=Math.round(y-drag[3]);keep(o);obChanged();return}
   if(drag[0]==='s'){                                     // 左上の角を固定して大きさを変える
@@ -694,7 +705,7 @@ $('obdel').onclick=()=>{if(OBS[sel]){OBS.splice(sel,1);sel=-1;obChanged()}};
 $('obdef').onclick=()=>{OBS=OBDEF.map(o=>({...o}));sel=-1;obChanged()};
 for(const k of['x','y','w','h','a'])$('o-'+k).onchange=e=>{const v=parseFloat(e.target.value),o=OBS[sel];if(o&&Number.isFinite(v)){o[k]=k==='w'||k==='h'?Math.max(5,v):v;keep(o)}obChanged()};
 $('ffile').onchange=async e=>{const f=e.target.files[0];if(f)await openField(f);e.target.value=''};
-$('fstd').onclick=async()=>{await stdField();custom=false;try{await idb('readwrite',o=>o.delete('img'))}catch(e){}reset();fieldMsg()};
+$('fstd').onclick=async()=>{custom=false;restoreStd();await stdField();try{await idb('readwrite',o=>o.delete('img'))}catch(e){}reset();fieldMsg()};
 addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('drag')});addEventListener('dragleave',()=>document.body.classList.remove('drag'));
 addEventListener('drop',async e=>{e.preventDefault();document.body.classList.remove('drag');const f=e.dataTransfer.files[0];if(!f)return;/^image\/|pdf$/i.test(f.type)?openField(f):load(await f.arrayBuffer(),f.name)});
 for(const[k,l,u]of CFG){const t=$('cfg').insertRow(),h=document.createElement('th'),b=document.createElement('label'),i=document.createElement('input');b.textContent=l;b.htmlFor=i.id='c-'+k;h.append(b);t.append(h);i.type='number';i.step='any';
@@ -708,7 +719,7 @@ function portChanged(){                                  // 配線を変えた�
 }
 $('ptreset').onclick=()=>{Object.assign(HW,HWDEF);portChanged()};
 const cfgVals=()=>{for(const[k]of CFG)$('c-'+k).value=S[k]};cfgVals();
-$('cfgreset').onclick=()=>{S={...DEF};pose=null;saveCfg();cfgVals();scaleField();fieldMsg();if(!running)reset()};
+$('cfgreset').onclick=()=>{S={...DEF};pose=null;try{localStorage.removeItem('uhsim-std')}catch(e){}saveCfg();cfgVals();scaleField();fieldMsg();if(!running)reset()};
 $('mx').innerHTML='<i></i>'.repeat(25);
 const ready=(async()=>{await loadField();reset();requestAnimationFrame(t=>{last=t;frame(t)})})();
 </script>
