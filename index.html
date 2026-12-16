@@ -102,6 +102,11 @@ body.drag #field{outline:3px dashed var(--acc)}
 <div class="card" id="gcard"><h2>折れ線グラフ（直近10秒）</h2><canvas id="graph"></canvas><div id="legend"></div></div>
 <div class="card"><h2>ハブの表示</h2><div id="hub"><div><div id="mx"></div></div><div><div id="btnl"></div><div class="cap">中央ボタン</div></div><div><div id="us"><i></i><i></i><i></i><i></i></div><div class="cap">距離センサのライト</div></div><div id="txt"></div></div></div>
 <div class="card"><h2>できごと</h2><div id="log"></div></div>
+<div class="card"><details id="ptdet"><summary>ハブのポート</summary>
+<p>ロボットの配線に合わせて選びます。使用中のポートを選ぶと，2つの機器が入れ替わります。走行中は変更できません。</p>
+<table id="pt"></table>
+<div class="bar" style="margin:10px 0 0"><button id="ptreset">標準の配線に戻す</button></div>
+</details></div>
 <div class="card"><details><summary>ロボットとフィールドの設定</summary>
 <p>機体寸法と反射光の値は推定値です。実験機で測った値に直すと，動きが実物に近づきます。</p>
 <table id="cfg"></table>
@@ -215,8 +220,11 @@ const CHEX={'-1':'transparent',0:'#111',1:'#d93fc1',2:'#7b3fd9',3:'#1f55e0',4:'#
 /* ===== 機体と物理 ===== */
 const DT=.002,BRAKE=10000;let R;                                    // R: 実行時の状態
 const PORTS='ABCDEF';
-/* 実機の配線：左輪A，右輪E，アームC，フォースセンサD，距離センサB，カラーセンサF */
-const HW={left:'A',right:'E',arm:'C',force:'D',dist:'B',color:'F'},MOTORS=[HW.left,HW.right,HW.arm];
+/* ハブの配線（画面の「ハブのポート」で変更できる） */
+const HWDEF={left:'A',right:'E',arm:'C',force:'D',dist:'B',color:'F'},HWNAME={left:'車輪用モーター（左）',right:'車輪用モーター（右）',arm:'アーム用モーター',force:'フォースセンサ',dist:'距離センサ',color:'カラーセンサ'};
+const HW={...HWDEF};
+try{const v=JSON.parse(localStorage.getItem('uhsim-ports'));if(v&&Object.keys(HWDEF).map(k=>v[k]).sort().join('')===PORTS)for(const k in HWDEF)HW[k]=v[k]}catch(e){}
+const motors=()=>[HW.left,HW.right,HW.arm];
 const newMotor=()=>({rel:0,abs:0,v:0,mode:'idle',tgt:0,rem:0,spd:0,acc:S.acc0,dec:S.acc0,set:75,tok:0});
 function freshState(){
   const q=pose||{x:S.startX,y:S.startY,a:S.startA},m={};for(const p of PORTS)m[p]=newMotor();
@@ -516,7 +524,7 @@ function renderCode(){
 }
 /* ===== プログラムの準備 ===== */
 function compile(j){
-  const p={B:{},tops:[],procs:{},vars:{},lists:{},events:[],force:[],bad:new Map(),warn:[]};
+  const p={src:j,B:{},tops:[],procs:{},vars:{},lists:{},events:[],force:[],bad:new Map(),warn:[]};
   for(const t of j.targets){
     for(const[id,v]of Object.entries(t.variables||{}))p.vars[id]={name:v[0],val:v[1]};
     for(const[id,v]of Object.entries(t.lists||{}))p.lists[id]={name:v[0],val:v[1]};
@@ -541,12 +549,12 @@ function compile(j){
   }
   p.force=f.has(HW.force)?[HW.force]:[];
   const wrong=new Map(),all=Object.values(p.B).filter(b=>!b.shadow&&!loose(b.id));
-  const need=o=>/ultrasonic|[dD]istance$/.test(o)&&!/^flippermo/.test(o)?['距離センサ',HW.dist]:/whenPressed|isPressed|sensors_force/.test(o)?['フォースセンサ',HW.force]:/(whenColor|isColor|sensors_color|eflectivity|rawColor)$/.test(o)?['カラーセンサ',HW.color]:/^flipper(more)?motor_/.test(o)?['モーター',MOTORS.join('')]:null;
-  for(const b of all){const n=need(b.opcode);if(!n||!b.inputs.PORT)continue;for(const c of String(show(b,'PORT')))if(/[A-F]/.test(c)&&!n[1].includes(c))wrong.set(n[0]+c,n[0]+'にポート'+c+'を指定していますが，実機では'+[...n[1]].join('，')+'につながっています。ポート'+c+'の'+n[0]+'は反応しません。')}
+  const need=o=>/ultrasonic|[dD]istance$/.test(o)&&!/^flippermo/.test(o)?['距離センサ',HW.dist]:/whenPressed|isPressed|sensors_force/.test(o)?['フォースセンサ',HW.force]:/(whenColor|isColor|sensors_color|eflectivity|rawColor)$/.test(o)?['カラーセンサ',HW.color]:/^flipper(more)?motor_/.test(o)?['モーター',motors().join('')]:null;
+  for(const b of all){const n=need(b.opcode);if(!n||!b.inputs.PORT)continue;for(const c of String(show(b,'PORT')))if(/[A-F]/.test(c)&&!n[1].includes(c))wrong.set(n[0]+c,n[0]+'にポート'+c+'を指定していますが，配線では'+[...n[1]].join('，')+'につながっています。ポート'+c+'の'+n[0]+'は反応しません。')}
   p.warn.push(...wrong.values());
   const pr=all.filter(b=>b.opcode==='flippermove_setMovementPair').map(b=>show(b,'PAIR').replace(/[^A-F]/g,'')),mv=all.some(b=>/^flippermove_|^flippermoremove_start|^flippermoremove_.*AtSpeed/.test(b.opcode)&&b.opcode!=='flippermove_setMovementPair');
-  for(const q of new Set(pr))if(q!==HW.left+HW.right)p.warn.push('移動に使うモーターが'+q+'になっています。実機の車輪はA（左），E（右）なので，正しく走りません。');
-  if(mv&&!pr.length)p.warn.push('移動に使うモーターを設定するブロックがありません。初期設定のA，Bで動くため，右の車輪（E）が回りません。');
+  for(const q of new Set(pr))if(q!==HW.left+HW.right)p.warn.push('移動に使うモーターが'+q+'になっています。配線では車輪が'+HW.left+'（左），'+HW.right+'（右）なので，正しく走りません。');
+  if(mv&&!pr.length&&HW.left+HW.right!=='AB')p.warn.push('移動に使うモーターを設定するブロックがありません。初期設定のA，Bで動くため，車輪（'+HW.left+'，'+HW.right+'）が正しく回りません。');
 if(!usesDist)p.warn.push('このプログラムは距離センサの値を使っていないので，障害物があっても反応しません。');
   if(p.bad.size)p.warn.push('未対応のブロックがあります。実行時は飛ばします：'+[...p.bad.keys()].join('，'));
   if(!dyn)for(const r of recv)if(!sent.has(r))p.warn.push('メッセージ「'+r+'」を受け取るスタックがありますが，送るブロックがありません。このスタックは実行されません。');
@@ -567,7 +575,7 @@ function start(){
   running=true;log('スタート');for(const b of hats('flipperevents_whenProgramStarts'))spawn(b);
   if($('auto').checked&&P.force.length)R.autoAt=.5;buttons();
 }
-function buttons(){obUI();$('pause').disabled=!running;$('pause').textContent=paused?'再開':'一時停止';$('run').textContent=running?'最初から':'スタート';$('run').disabled=!P}
+function buttons(){obUI();portUI();$('pause').disabled=!running;$('pause').textContent=paused?'再開':'一時停止';$('run').textContent=running?'最初から':'スタート';$('run').disabled=!P}
 let last=0,debt=0;
 function frame(t){
   const d=Math.min(.25,(t-last)/1000);last=t;
@@ -633,8 +641,8 @@ function rows(el,r){
 function panel(){
   $('clock').textContent=R.t.toFixed(2)+' s';$('status').textContent=running?(paused?'一時停止中':'実行中'):R.ended?'終了':'停止中';
   const n=performance.now();if(n-pT<80&&running)return;pT=n;
-  const r=[['カラーセンサF：色',CNAME[R.col.color],CHEX[R.col.color]],['カラーセンサF：反射光',R.col.refl+' %'],['距離センサB',R.dist>=200?'検出なし':R.dist+' cm'],['ヨー角',yaw()+'°'],['タイマー',(R.t-R.timer0).toFixed(1)+' s'],['走行距離',(R.odo/1000).toFixed(2)+' m']];
-  for(const p of MOTORS)r.push(['モーター'+p+({[HW.left]:'（左輪）',[HW.right]:'（右輪）',[HW.arm]:'（アーム）'})[p],Math.round(R.m[p].rel)+'°，'+Math.round(R.m[p].v/S.vmax*100)+' %'+(p===HW.arm?'，'+armDir():'')]);
+  const r=[['カラーセンサ'+HW.color+'：色',CNAME[R.col.color],CHEX[R.col.color]],['カラーセンサ'+HW.color+'：反射光',R.col.refl+' %'],['距離センサ'+HW.dist,R.dist>=200?'検出なし':R.dist+' cm'],['ヨー角',yaw()+'°'],['タイマー',(R.t-R.timer0).toFixed(1)+' s'],['走行距離',(R.odo/1000).toFixed(2)+' m']];
+  for(const p of motors())r.push(['モーター'+p+({[HW.left]:'（左輪）',[HW.right]:'（右輪）',[HW.arm]:'（アーム）'})[p],Math.round(R.m[p].rel)+'°，'+Math.round(R.m[p].v/S.vmax*100)+' %'+(p===HW.arm?'，'+armDir():'')]);
   rows($('state'),r);
   if(!P)$('vcard').hidden=$('gcard').hidden=true;else{const f=v=>typeof v==='number'?String(+v.toFixed(3)):String(v);const v=Object.entries(P.vars).map(([k,o])=>[o.name,f(R.vars[k])]).concat(Object.entries(P.lists).map(([k,o])=>[o.name,(R.lists[k]||[]).join('，')]));rows($('vars'),v);$('vcard').hidden=!v.length;$('gcard').hidden=!P.graph}
   const on=R.threads.map(t=>lines[t.cur]).filter(Boolean);for(const e of lastOn)if(!on.includes(e))e.classList.remove('on');for(const e of on)e.classList.add('on');lastOn=on;
@@ -691,6 +699,14 @@ addEventListener('dragover',e=>{e.preventDefault();document.body.classList.add('
 addEventListener('drop',async e=>{e.preventDefault();document.body.classList.remove('drag');const f=e.dataTransfer.files[0];if(!f)return;/^image\/|pdf$/i.test(f.type)?openField(f):load(await f.arrayBuffer(),f.name)});
 for(const[k,l,u]of CFG){const t=$('cfg').insertRow(),h=document.createElement('th'),b=document.createElement('label'),i=document.createElement('input');b.textContent=l;b.htmlFor=i.id='c-'+k;h.append(b);t.append(h);i.type='number';i.step='any';
   i.onchange=()=>{const v=parseFloat(i.value);if(Number.isFinite(v)&&!(['wheel','track','vmax','spot','fieldW','armLen','acc0','loop'].includes(k)&&v<=0)){S[k]=v;saveCfg();if(k.startsWith('start'))pose=null;if(k==='fieldW'){scaleField();fieldMsg();if(running)draw()}if(!running)reset()}cfgVals()};t.insertCell().append(i,' '+u)}
+for(const k in HWDEF){const t=$('pt').insertRow(),h=document.createElement('th'),b=document.createElement('label'),q=document.createElement('select');b.textContent=HWNAME[k];b.htmlFor=q.id='pt-'+k;h.append(b);t.append(h);for(const p of PORTS)q.append(new Option(p,p));
+  q.onchange=()=>{const o=Object.keys(HW).find(x=>HW[x]===q.value);HW[o]=HW[k];HW[k]=q.value;portChanged()};t.insertCell().append(q)}
+function portUI(){for(const k in HWDEF){const q=$('pt-'+k);q.value=HW[k];q.disabled=running}$('ptreset').disabled=running}
+function portChanged(){                                  // 配線を変えたら，警告を調べ直して最初に戻す
+  try{localStorage.setItem('uhsim-ports',JSON.stringify(HW))}catch(e){}
+  if(P){P=compile(P.src);renderCode();setupInputs()}reset();
+}
+$('ptreset').onclick=()=>{Object.assign(HW,HWDEF);portChanged()};
 const cfgVals=()=>{for(const[k]of CFG)$('c-'+k).value=S[k]};cfgVals();
 $('cfgreset').onclick=()=>{S={...DEF};pose=null;saveCfg();cfgVals();scaleField();fieldMsg();if(!running)reset()};
 $('mx').innerHTML='<i></i>'.repeat(25);
